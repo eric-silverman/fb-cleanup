@@ -726,8 +726,10 @@ function startCleanup(sectionId) {
       };
       let hit = await waitFor(pick, timeout);
       if (!hit) { pressEscape(); return false; }
-      // With several choices the menu may still be drawing a preferred one, so look again.
-      if (res.length > 1) { await sleep(CFG.settle + 200); hit = pick() || hit; }
+      // Facebook draws menu items before their actions are wired up; clicking straight away gives
+      // "Something went wrong" (seen on Unlike in Activity Log). Let the menu settle, then look again
+      // (with several choices it may also still be drawing a preferred one).
+      await sleep(CFG.settle + 200); hit = pick() || hit;
       hit.e.click();
       await waitFor(() => gone(hit.e) || null, 1500);  // let the menu close before looking for a confirm box
       return hit.r;
