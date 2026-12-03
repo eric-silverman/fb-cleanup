@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      4.1
+// @version      4.2
 // @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
 // @match        https://account.venmo.com/*
@@ -453,6 +453,12 @@ const SECTIONS = {
       }
       const list = JSON.parse(decodeURIComponent(location.hash.slice(VENMO_LIST.length)));
       history.replaceState(history.state, '', location.pathname + location.search);   // take it out of the address
+      lsSet(VENMO_SAVED, JSON.stringify(list));   // so a run can resume after Venmo logs you out, without reloading
+      return this.fromList(list);
+    },
+    // The list saved by the last load, if any (Venmo ends sessions every so often during long runs).
+    saved() { try { const l = JSON.parse(lsGet(VENMO_SAVED) || 'null'); return l ? this.fromList(l) : null; } catch { return null; } },
+    fromList(list) {
       return list.map(([username, name, pic, joined, audience]) => ({
         key: 'v:' + username.toLowerCase(), url: `https://account.venmo.com/u/${username}`, username,
         name: name || username, avatar: /no-image/.test(pic || '') ? '' : pic || '',
@@ -490,7 +496,7 @@ const SECTIONS = {
 // account.venmo.com can't read api.venmo.com (the browser blocks it), but a page ON api.venmo.com can, with
 // your normal login. So the list is read there and carried back in the address after '#' (never sent to
 // Venmo's servers). window.name would be tidier, but Safari drops it on the way back.
-const VENMO_LIST = '#venmoCleanup:list:', VENMO_FETCH = '#venmoCleanup:fetch';
+const VENMO_LIST = '#venmoCleanup:list:', VENMO_FETCH = '#venmoCleanup:fetch', VENMO_SAVED = 'venmoCleanup.list.v1';
 // Pause after each profile appears so its friend info can load. Raise it if Venmo is slow for you.
 const VENMO_PROFILE_WAIT = 1500;
 function venmoFromHref(href) {
@@ -1455,8 +1461,12 @@ function startCleanup(sectionId) {
   };
 
   if (onPage && A.fetchAll) {
+    const savedList = !A.hasData?.() && A.saved?.();
     if (A.hasData?.()) loadAll();          // just came back with the list
-    else setStatus(`Click "Load all ${A.many}" to begin.`);
+    else if (savedList) {                  // resume from the last loaded list without asking Venmo again
+      for (const it of savedList) items.set(it.key, it);
+      setStatus(`${items.size} ${A.many} from your last load. Click "Load all ${A.many}" to refresh the list.`);
+    } else setStatus(`Click "Load all ${A.many}" to begin.`);
   } else if (onPage) {
     scan();
     setStatus(items.size ? `${items.size} ${A.many} on the page so far. Click "Load all ${A.many}" to get the rest.`
