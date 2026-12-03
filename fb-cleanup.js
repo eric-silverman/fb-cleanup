@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      4.0
+// @version      4.1
 // @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
 // @match        https://account.venmo.com/*
@@ -514,6 +514,9 @@ async function venmoOpenProfile(username, ui) {
   if (!venmoFrame || !document.contains(venmoFrame)) {
     venmoFrame = document.createElement('iframe');
     venmoFrame.style.cssText = 'position:fixed;left:0;top:0;width:1000px;height:800px;opacity:0;pointer-events:none;z-index:-1;border:0';
+    // No allow-top-navigation: a profile page in the frame sometimes navigated the whole tab (seen every
+    // few minutes in long runs), which reloaded the page and killed the panel mid-run.
+    venmoFrame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
     document.body.appendChild(venmoFrame);
   }
   const loaded = new Promise((res) => venmoFrame.addEventListener('load', res, { once: true }));
