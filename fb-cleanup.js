@@ -543,7 +543,11 @@ async function venmoApiPage() {
     const out = [];
     for (let url = `/v1/users/${id}/friends?limit=50`; url;) {
       const r = await fetch(url, { credentials: 'include' });
-      if (!r.ok) throw new Error(`Venmo answered ${r.status} while loading friends`);
+      if (!r.ok) {
+        const t = await r.text();
+        throw new Error(/rate limit/i.test(t) ? 'Venmo says too many requests. Wait 10–15 minutes, then try again.'
+          : `Venmo answered ${r.status} while loading friends`);
+      }
       const j = await r.json();
       for (const f of j.data || []) out.push([f.username, f.display_name, f.profile_picture_url, f.date_joined, f.audience]);
       url = j.pagination?.next || null;
