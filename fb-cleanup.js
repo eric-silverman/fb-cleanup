@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      3.6
+// @version      3.7
 // @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
 // @match        https://account.venmo.com/*
@@ -510,8 +510,9 @@ function venmoFromHref(href) {
   return m ? { key: 'v:' + m[1].toLowerCase(), url: `https://account.venmo.com/u/${m[1]}` } : null;
 }
 // The "👥 Friends" label under a profile's Pay or Request button.
-const venmoShowsFriends = () => [...document.querySelectorAll('p,span,div')]
-  .some((e) => e.childElementCount <= 1 && e.textContent.trim() === 'Friends' && e.getClientRects().length > 0);
+// Compared as displayed (innerText), since the icon can add hidden text; textContent is only a cheap pre-filter.
+const venmoShowsFriends = () => [...document.querySelectorAll('body *')]
+  .some((e) => e.textContent.length < 60 && e.textContent.includes('Friends') && e.innerText?.trim() === 'Friends');
 function venmoCloseMenu() {
   const menu = document.querySelector('[role="menu"]');
   if (!menu) return;
