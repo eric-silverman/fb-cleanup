@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      3.7
+// @version      3.8
 // @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
 // @match        https://account.venmo.com/*
@@ -509,10 +509,10 @@ function venmoFromHref(href) {
   const m = u && /(^|\.)venmo\.com$/.test(u.hostname) && u.pathname.match(/^\/u\/([^/?#]+)/);
   return m ? { key: 'v:' + m[1].toLowerCase(), url: `https://account.venmo.com/u/${m[1]}` } : null;
 }
-// The "👥 Friends" label under a profile's Pay or Request button.
-// Compared as displayed (innerText), since the icon can add hidden text; textContent is only a cheap pre-filter.
-const venmoShowsFriends = () => [...document.querySelectorAll('body *')]
-  .some((e) => e.textContent.length < 60 && e.textContent.includes('Friends') && e.innerText?.trim() === 'Friends');
+// The "👥 Friends" label under a profile's Pay or Request button: <div class="profile_friendsContainer__…">
+// … <svg><title>Friends</title></svg><h6>Friends</h6>. Only the h6 counts; feed items have "Friends" icons too.
+const venmoShowsFriends = () => [...document.querySelectorAll('[class*="profile_friendsContainer"] h6')]
+  .some((h) => h.textContent.trim() === 'Friends');
 function venmoCloseMenu() {
   const menu = document.querySelector('[role="menu"]');
   if (!menu) return;
