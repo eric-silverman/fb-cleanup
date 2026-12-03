@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      3.5
+// @version      3.6
 // @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
 // @match        https://account.venmo.com/*
@@ -471,16 +471,30 @@ const SECTIONS = {
         || (/page you['’]re looking for isn['’]t available/i.test(document.body.innerText) && 'gone'), 10000);
       if (more === 'gone') return 'Venmo has no profile page for this account; unfriend it in the app';
       if (!more) return "Profile didn't load";
-      await ui.sleep(400);
-      more.click();
-      const item = await ui.waitFor(() => document.querySelector('[data-testid="item-Unfriend"]'), 3000);
-      if (!item) {
-        document.querySelector('[role="menu"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        return 'No Unfriend option (already unfriended?)';
-      }
+      // Opened without a reload, the profile draws before Venmo knows you're friends, and ⋯ then has no
+      // Unfriend. Wait for the "Friends" label under Pay or Request, and retry the menu once.
+      if (!await ui.waitFor(venmoShowsFriends, 8000)) return 'Profile never showed "Friends" (not a friend any more?)';
+      const unfriendItem = async () => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await ui.sleep(attempt ? 2000 : 600);
+          document.querySelector('button[aria-label="More options"]')?.click();
+          const item = await ui.waitFor(() => document.querySelector('[data-testid="item-Unfriend"]'), 3000);
+          if (item) return item;
+          venmoCloseMenu();
+        }
+        return null;
+      };
+      const item = await unfriendItem();
+      if (!item) return 'No Unfriend option in the ⋯ menu';
       await ui.sleep(400);                 // let the menu settle before clicking, as on Facebook
       item.click();
-      return await ui.waitFor(() => ui.gone(item) || null, 4000) ? true : 'Menu did not close after Unfriend';
+      await ui.waitFor(() => ui.gone(item) || null, 4000);
+      // Venmo shows no confirmation, so check: the "Friends" label goes away, or ⋯ no longer offers Unfriend.
+      if (await ui.waitFor(() => !venmoShowsFriends() || null, 5000)) return true;
+      document.querySelector('button[aria-label="More options"]')?.click();
+      const still = await ui.waitFor(() => document.querySelector('[data-testid="item-Unfriend"]'), 2500);
+      venmoCloseMenu();
+      return still ? 'Clicked Unfriend, but Venmo still shows you as friends' : true;
     },
   },
 };
@@ -494,6 +508,15 @@ function venmoFromHref(href) {
   const u = toUrl(href);
   const m = u && /(^|\.)venmo\.com$/.test(u.hostname) && u.pathname.match(/^\/u\/([^/?#]+)/);
   return m ? { key: 'v:' + m[1].toLowerCase(), url: `https://account.venmo.com/u/${m[1]}` } : null;
+}
+// The "👥 Friends" label under a profile's Pay or Request button.
+const venmoShowsFriends = () => [...document.querySelectorAll('p,span,div')]
+  .some((e) => e.childElementCount <= 1 && e.textContent.trim() === 'Friends' && e.getClientRects().length > 0);
+function venmoCloseMenu() {
+  const menu = document.querySelector('[role="menu"]');
+  if (!menu) return;
+  menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  document.querySelector('.MuiBackdrop-root, .MuiModal-backdrop')?.click();
 }
 async function venmoApiPage() {
   const note = document.createElement('div');
