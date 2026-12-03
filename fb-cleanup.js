@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      3.9
+// @version      4.0
 // @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
 // @match        https://account.venmo.com/*
@@ -433,8 +433,8 @@ const SECTIONS = {
     },
   },
 
-  // Venmo: the list comes from api.venmo.com (see venmoApiPage), each removal opens the friend's
-  // profile inside the site (no reload, so the panel stays) and clicks ⋯ → Unfriend. No confirm box.
+  // Venmo: the list comes from api.venmo.com (see venmoApiPage). Each removal loads the friend's profile
+  // fresh in a hidden frame (so the panel stays) and clicks ⋯ → Unfriend. No confirm box.
   venmo: {
     site: 'venmo', label: 'Venmo friends', one: 'friend', many: 'friends', verb: 'Unfriend', past: 'unfriended',
     pageUrl: 'https://account.venmo.com/',
@@ -461,41 +461,27 @@ const SECTIONS = {
       }));
     },
     async remove(f, ui) {
-      const router = window.next?.router;
-      if (!router) return "Venmo's page router not found; reload the page and try again";
-      const onProfile = () => [...document.querySelectorAll('a[href^="/pay?recipients="]')]
-        .some((a) => a.getAttribute('href').slice(16).toLowerCase() === f.username.toLowerCase());
-      await router.push(`/u/${encodeURIComponent(f.username)}`);
-      // Some accounts (closed, or odd ones with no name) have no web profile: Venmo shows "isn't available".
-      const more = await ui.waitFor(() => (onProfile() && document.querySelector('button[aria-label="More options"]'))
-        || (/page you['’]re looking for isn['’]t available/i.test(document.body.innerText) && 'gone'), 10000);
-      if (more === 'gone') return 'Venmo has no profile page for this account; unfriend it in the app';
-      if (!more) return "Profile didn't load";
-      // Opened without a reload, the profile draws before Venmo knows you're friends (it shows "Add friend"
-      // first), and ⋯ then has no Unfriend. Give it time to finish loading, then wait for the "Friends" label.
-      await ui.sleep(VENMO_PROFILE_WAIT);
-      if (!await ui.waitFor(venmoShowsFriends, 15000)) return 'Profile never showed "Friends" (not a friend any more?)';
-      const unfriendItem = async () => {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          await ui.sleep(attempt ? 2000 : 600);
-          document.querySelector('button[aria-label="More options"]')?.click();
-          const item = await ui.waitFor(() => document.querySelector('[data-testid="item-Unfriend"]'), 3000);
-          if (item) return item;
-          venmoCloseMenu();
-        }
-        return null;
-      };
-      const item = await unfriendItem();
+      // A fresh load each time: moving between profiles inside the page keeps the last one's friend status,
+      // so after one unfriend every later profile showed "Add friend" with no Unfriend option.
+      const doc = await venmoOpenProfile(f.username, ui);
+      if (typeof doc === 'string') return doc;
+      const $ = (sel) => doc.querySelector(sel);
+      if (!await ui.waitFor(() => venmoShowsFriends(doc), 15000)) return 'Profile never showed "Friends" (not a friend any more?)';
+      let item = null;
+      for (let attempt = 0; attempt < 2 && !item; attempt++) {
+        await ui.sleep(attempt ? 2000 : 600);
+        $('button[aria-label="More options"]')?.click();
+        item = await ui.waitFor(() => $('[data-testid="item-Unfriend"]'), 3000);
+        if (!item) venmoCloseMenu(doc);
+      }
       if (!item) return 'No Unfriend option in the ⋯ menu';
       await ui.sleep(400);                 // let the menu settle before clicking, as on Facebook
       item.click();
-      await ui.waitFor(() => ui.gone(item) || null, 4000);
-      // Venmo shows no confirmation, so check: the "Friends" label goes away, or ⋯ no longer offers Unfriend.
-      if (await ui.waitFor(() => !venmoShowsFriends() || null, 5000)) return true;
-      document.querySelector('button[aria-label="More options"]')?.click();
-      const still = await ui.waitFor(() => document.querySelector('[data-testid="item-Unfriend"]'), 2500);
-      venmoCloseMenu();
-      return still ? 'Clicked Unfriend, but Venmo still shows you as friends' : true;
+      if (!await ui.waitFor(() => !venmoShowsFriends(doc) || null, 6000)) return 'Clicked Unfriend, but Venmo still shows you as friends';
+      // Venmo shows no confirmation, so load the profile fresh once more and make sure it stuck.
+      const again = await venmoOpenProfile(f.username, ui);
+      if (typeof again === 'string') return true;      // couldn't re-check; the click itself did take
+      return venmoShowsFriends(again) ? 'Unfriend did not stick: a fresh load still shows "Friends"' : true;
     },
   },
 };
@@ -506,7 +492,7 @@ const SECTIONS = {
 // Venmo's servers). window.name would be tidier, but Safari drops it on the way back.
 const VENMO_LIST = '#venmoCleanup:list:', VENMO_FETCH = '#venmoCleanup:fetch';
 // Pause after each profile appears so its friend info can load. Raise it if Venmo is slow for you.
-const VENMO_PROFILE_WAIT = 2500;
+const VENMO_PROFILE_WAIT = 1500;
 function venmoFromHref(href) {
   const u = toUrl(href);
   const m = u && /(^|\.)venmo\.com$/.test(u.hostname) && u.pathname.match(/^\/u\/([^/?#]+)/);
@@ -514,13 +500,36 @@ function venmoFromHref(href) {
 }
 // The "👥 Friends" label under a profile's Pay or Request button: <div class="profile_friendsContainer__…">
 // … <svg><title>Friends</title></svg><h6>Friends</h6>. Only the h6 counts; feed items have "Friends" icons too.
-const venmoShowsFriends = () => [...document.querySelectorAll('[class*="profile_friendsContainer"] h6')]
+const venmoShowsFriends = (doc) => [...doc.querySelectorAll('[class*="profile_friendsContainer"] h6')]
   .some((h) => h.textContent.trim() === 'Friends');
-function venmoCloseMenu() {
-  const menu = document.querySelector('[role="menu"]');
+function venmoCloseMenu(doc) {
+  const menu = doc.querySelector('[role="menu"]');
   if (!menu) return;
   menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  document.querySelector('.MuiBackdrop-root, .MuiModal-backdrop')?.click();
+  doc.querySelector('.MuiBackdrop-root, .MuiModal-backdrop')?.click();
+}
+// Load a profile in a hidden same-site frame and wait until it has drawn. Returns its document, or a reason.
+let venmoFrame = null;
+async function venmoOpenProfile(username, ui) {
+  if (!venmoFrame || !document.contains(venmoFrame)) {
+    venmoFrame = document.createElement('iframe');
+    venmoFrame.style.cssText = 'position:fixed;left:0;top:0;width:1000px;height:800px;opacity:0;pointer-events:none;z-index:-1;border:0';
+    document.body.appendChild(venmoFrame);
+  }
+  const loaded = new Promise((res) => venmoFrame.addEventListener('load', res, { once: true }));
+  venmoFrame.src = `/u/${encodeURIComponent(username)}?t=${Date.now()}`;
+  if (!await Promise.race([loaded.then(() => true), ui.sleep(20000)])) return "Profile didn't load";
+  const doc = venmoFrame.contentDocument;
+  if (!doc) return "Couldn't read the profile page";
+  const onProfile = () => [...doc.querySelectorAll('a[href^="/pay?recipients="]')]
+    .some((a) => a.getAttribute('href').slice(16).toLowerCase() === username.toLowerCase());
+  // Some accounts (closed, or odd ones with no name) have no web profile: Venmo shows "isn't available".
+  const ready = await ui.waitFor(() => (onProfile() && doc.querySelector('button[aria-label="More options"]') && 'ok')
+    || (/page you['’]re looking for isn['’]t available/i.test(doc.body?.innerText || '') && 'gone'), 15000);
+  if (ready === 'gone') return 'Venmo has no profile page for this account; unfriend it in the app';
+  if (!ready) return "Profile didn't load";
+  await ui.sleep(VENMO_PROFILE_WAIT);        // let its friend info finish loading
+  return doc;
 }
 async function venmoApiPage() {
   const note = document.createElement('div');

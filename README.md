@@ -36,7 +36,7 @@ Venmo's website has no friends list, but it does have **⋯ → Unfriend** on ea
 - **Tampermonkey (recommended for Venmo):** click "Load all friends" and both hops happen on their own.
 - **Console:** paste the script on venmo.com and click "Load all friends". On the `api.venmo.com` page it lands on, paste it again. It loads your friends and returns to venmo.com, where you paste it a third time.
 
-Unfriended people are only re-checked the next time you load your list: anyone marked Done who still shows up goes back to Unfriend. Venmo's terms forbid automated use, and an account problem on Venmo is worse than a Facebook action block, so use the Careful speed.
+Each profile loads fresh in a hidden frame, and after clicking Unfriend the script loads it once more to make sure it stuck. Anyone marked Done who still shows up the next time you load your list goes back to Unfriend. Venmo's terms forbid automated use, and an account problem on Venmo is worse than a Facebook action block, so use the Careful speed.
 
 ## Usage
 
