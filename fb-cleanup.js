@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      3.4
-// @description  Review Facebook friends, groups, pages and more one card at a time, then remove the ones you swiped left on.
+// @version      3.5
+// @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
+// @match        https://account.venmo.com/*
+// @match        https://api.venmo.com/*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
@@ -22,6 +24,9 @@
  *   Activity Log (any)  Activity Log, any category (posts, photos, tags…) ... Move to trash, else Remove tag / Unlike / Delete / Hide from profile
  *   Received requests .. facebook.com/friends/requests ....................... Delete (never Confirm)
  *   Sent requests ...... facebook.com/friends/requests (opens "View sent requests") .. Cancel request
+ *   Venmo friends ...... account.venmo.com (any page) ......................... Unfriend (profile ⋯ menu)
+ *     Venmo's site has no friends list, so "Load all" hops to api.venmo.com to read it and comes back.
+ *     With the console method, paste the script again on each of those two pages; Tampermonkey does it for you.
  *
  * TWO WAYS TO RUN IT
  *   A) Console (one-off): open the Facebook page for the section you want (above),
@@ -427,7 +432,95 @@ const SECTIONS = {
       return ok ? true : 'Request still showing after Cancel';
     },
   },
+
+  // Venmo: the list comes from api.venmo.com (see venmoApiPage), each removal opens the friend's
+  // profile inside the site (no reload, so the panel stays) and clicks ⋯ → Unfriend. No confirm box.
+  venmo: {
+    site: 'venmo', label: 'Venmo friends', one: 'friend', many: 'friends', verb: 'Unfriend', past: 'unfriended',
+    pageUrl: 'https://account.venmo.com/',
+    matches: (u) => u.hostname === 'account.venmo.com',
+    storeKey: 'venmoCleanup.friends.v1',
+    keyFromUrl: venmoFromHref, round: true,
+    sorts: [['name', 'Name A–Z'], ['num-asc', 'Oldest account first'], ['num-desc', 'Newest account first']],
+    hasData: () => location.hash.startsWith(VENMO_LIST),
+    async fetchAll() {
+      if (!this.hasData()) {
+        let id = '';
+        try { const me = await (await fetch('/api/user/profile', { credentials: 'include' })).json(); id = me?.id || me?.data?.id || me?.user?.id || ''; } catch { /* api page finds it */ }
+        if (!id) throw new Error("couldn't find your Venmo user ID. Are you logged in?");
+        location.href = `https://api.venmo.com/v1/users/${id}/friends?limit=1${VENMO_FETCH}`;
+        return null;                       // leaving the page; the list comes back in the address
+      }
+      const list = JSON.parse(decodeURIComponent(location.hash.slice(VENMO_LIST.length)));
+      history.replaceState(history.state, '', location.pathname + location.search);   // take it out of the address
+      return list.map(([username, name, pic, joined, audience]) => ({
+        key: 'v:' + username.toLowerCase(), url: `https://account.venmo.com/u/${username}`, username,
+        name: name || username, avatar: /no-image/.test(pic || '') ? '' : pic || '',
+        num: joined ? Date.parse(joined) : undefined, line1: '@' + username,
+        line2: [joined && `Joined ${joined.slice(0, 4)}`, audience && `${audience} profile`].filter(Boolean).join(' · '),
+      }));
+    },
+    async remove(f, ui) {
+      const router = window.next?.router;
+      if (!router) return "Venmo's page router not found; reload the page and try again";
+      const onProfile = () => [...document.querySelectorAll('a[href^="/pay?recipients="]')]
+        .some((a) => a.getAttribute('href').slice(16).toLowerCase() === f.username.toLowerCase());
+      await router.push(`/u/${encodeURIComponent(f.username)}`);
+      // Some accounts (closed, or odd ones with no name) have no web profile: Venmo shows "isn't available".
+      const more = await ui.waitFor(() => (onProfile() && document.querySelector('button[aria-label="More options"]'))
+        || (/page you['’]re looking for isn['’]t available/i.test(document.body.innerText) && 'gone'), 10000);
+      if (more === 'gone') return 'Venmo has no profile page for this account; unfriend it in the app';
+      if (!more) return "Profile didn't load";
+      await ui.sleep(400);
+      more.click();
+      const item = await ui.waitFor(() => document.querySelector('[data-testid="item-Unfriend"]'), 3000);
+      if (!item) {
+        document.querySelector('[role="menu"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return 'No Unfriend option (already unfriended?)';
+      }
+      await ui.sleep(400);                 // let the menu settle before clicking, as on Facebook
+      item.click();
+      return await ui.waitFor(() => ui.gone(item) || null, 4000) ? true : 'Menu did not close after Unfriend';
+    },
+  },
 };
+
+// ---------- Venmo friends list ----------
+// account.venmo.com can't read api.venmo.com (the browser blocks it), but a page ON api.venmo.com can, with
+// your normal login. So the list is read there and carried back in the address after '#' (never sent to
+// Venmo's servers). window.name would be tidier, but Safari drops it on the way back.
+const VENMO_LIST = '#venmoCleanup:list:', VENMO_FETCH = '#venmoCleanup:fetch';
+function venmoFromHref(href) {
+  const u = toUrl(href);
+  const m = u && /(^|\.)venmo\.com$/.test(u.hostname) && u.pathname.match(/^\/u\/([^/?#]+)/);
+  return m ? { key: 'v:' + m[1].toLowerCase(), url: `https://account.venmo.com/u/${m[1]}` } : null;
+}
+async function venmoApiPage() {
+  const note = document.createElement('div');
+  note.style.cssText = 'position:fixed;top:20px;left:20px;right:20px;padding:16px;background:#3d95ce;color:#fff;font:600 16px system-ui,sans-serif;border-radius:10px;z-index:2147483647';
+  note.textContent = 'Venmo Cleanup: loading your friends…';
+  document.body.appendChild(note);
+  try {
+    // Your user ID, from this page's address (…/v1/users/<id>/friends).
+    const id = (location.pathname.match(/^\/v1\/users\/(\d+)\/friends/) || [])[1] || '';
+    if (!id) throw new Error('open venmo.com, paste the script there and click "Load all friends" to get here.');
+    const out = [];
+    for (let url = `/v1/users/${id}/friends?limit=50`; url;) {
+      const r = await fetch(url, { credentials: 'include' });
+      if (!r.ok) throw new Error(`Venmo answered ${r.status} while loading friends`);
+      const j = await r.json();
+      for (const f of j.data || []) out.push([f.username, f.display_name, f.profile_picture_url, f.date_joined, f.audience]);
+      url = j.pagination?.next || null;
+      note.textContent = `Venmo Cleanup: loading your friends… ${out.length}`;
+      if (url) await new Promise((res) => setTimeout(res, 300));
+    }
+    note.textContent = `Venmo Cleanup: loaded ${out.length} friends. Going back to venmo.com…`;
+    location.replace('https://account.venmo.com/' + VENMO_LIST + encodeURIComponent(JSON.stringify(out)));
+  } catch (e) {
+    note.style.background = '#c62828';
+    note.textContent = 'Venmo Cleanup: ' + e.message;
+  }
+}
 
 // =====================================================================================
 // Engine
@@ -441,13 +534,17 @@ const SPEED_KEY = 'fbCleanup.speed';
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 
+// Only offer the sections of the site you're on.
+const SITE = /(^|\.)venmo\.com$/.test(location.hostname) ? 'venmo' : 'facebook';
+const siteSections = () => Object.keys(SECTIONS).filter((id) => (SECTIONS[id].site || 'facebook') === SITE);
+
 function sectionForPage() {
   const u = new URL(location.href);
-  return Object.keys(SECTIONS).find((id) => SECTIONS[id].matches(u)) || null;
+  return siteSections().find((id) => SECTIONS[id].matches(u)) || null;
 }
 
 function startCleanup(sectionId) {
-  sectionId = sectionId || sectionForPage() || 'friends';
+  sectionId = sectionId || sectionForPage() || siteSections()[0];
   const A = SECTIONS[sectionId];
   if (window.__fbCleanup) window.__fbCleanup.destroy();
   if (window.__fbFriendReview) window.__fbFriendReview.destroy();   // older friends-only version
@@ -485,6 +582,7 @@ function startCleanup(sectionId) {
 
   function scan() {
     const index = new Map();
+    if (A.fetchAll) return index;          // list comes from fetchAll, not the page
     for (const btn of anchors()) {
       const card = A.cardFor ? A.cardFor(btn) : cardFor(btn);
       if (!card) continue;
@@ -514,6 +612,19 @@ function startCleanup(sectionId) {
   async function loadAll() {
     if (state.loading || state.running || !onPage) return;
     state.loading = true; state.stopLoad = false; refreshControls();
+    if (A.fetchAll) {
+      setStatus(`Loading ${A.many}…`);
+      let list = null;
+      try { list = await A.fetchAll(ui); } catch (e) { log(`Loading failed: ${e.message}`); }
+      state.loading = false;
+      if (!list) { refreshControls(); return; }      // null: the page is navigating to get the list
+      items.clear();
+      for (const it of list) items.set(it.key, it);
+      recheckDone();
+      setStatus(`${items.size} ${A.many} loaded. Click "Swipe review" to start.`);
+      refreshControls(); render();
+      return;
+    }
     if (A.prepare) { setStatus('Getting the page ready…'); try { await A.prepare(ui); } catch (e) { log('Prepare step failed: ' + e.message); } }
     let idle = 0, last = -1;
     while (!state.stopLoad && idle < CFG.maxIdleScrolls) {
@@ -670,10 +781,10 @@ function startCleanup(sectionId) {
       const f = queue[0];
       tried.add(f.key);
       if (blocked()) { log('⚠️ Facebook is showing a limit/block warning. Stopped.'); break; }
-      let hit = index.get(f.key);
+      let hit = A.fetchAll ? f : index.get(f.key);
       // Facebook reuses a removed row's elements for the next entry, so a cached button may now
       // belong to a different entry (possibly one marked Keep). Re-read it; rescan if it moved.
-      if (!hit || !document.contains(hit.btn) || A.read(hit.btn, hit.card)?.key !== f.key) {
+      if (!A.fetchAll && (!hit || !document.contains(hit.btn) || A.read(hit.btn, hit.card)?.key !== f.key)) {
         index = scan(); hit = index.get(f.key);
       }
       const eta = i && !stream ? Math.round(((Date.now() - t0) / i) * queue.length / 1000) : null;
@@ -857,8 +968,8 @@ function startCleanup(sectionId) {
   $('allCut').textContent = `${VERB} all`;
   $('sNo').title = `${VERB} (←)`;
   $('sKeys').textContent = `← ${verbLc} · → keep · ↓ skip · Z undo · O open · Esc back to list`;
-  for (const [id, s] of Object.entries(SECTIONS)) {
-    const o = document.createElement('option'); o.value = id; o.textContent = s.label; $('section').appendChild(o);
+  for (const id of siteSections()) {
+    const o = document.createElement('option'); o.value = id; o.textContent = SECTIONS[id].label; $('section').appendChild(o);
   }
   $('section').value = sectionId;
   for (const [id, label] of A.sorts) {
@@ -1021,7 +1132,7 @@ function startCleanup(sectionId) {
     const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `facebook-${sectionId}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `${SITE}-${sectionId}-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
@@ -1298,7 +1409,10 @@ function startCleanup(sectionId) {
     section: sectionId, items, decisions: () => decisions, CFG,
   };
 
-  if (onPage) {
+  if (onPage && A.fetchAll) {
+    if (A.hasData?.()) loadAll();          // just came back with the list
+    else setStatus(`Click "Load all ${A.many}" to begin.`);
+  } else if (onPage) {
     scan();
     setStatus(items.size ? `${items.size} ${A.many} on the page so far. Click "Load all ${A.many}" to get the rest.`
       : `Click "Load all ${A.many}" to begin.`);
@@ -1311,7 +1425,13 @@ function startCleanup(sectionId) {
 // =====================================================================================
 // Entry point
 // =====================================================================================
-if (typeof GM_info !== 'undefined') {
+if (location.hostname === 'api.venmo.com') {
+  // Tampermonkey runs here on every api.venmo.com page, so only act when the panel sent us here.
+  // Pasted into the console, always act.
+  if (typeof GM_info === 'undefined' || location.hash === VENMO_FETCH) venmoApiPage();
+} else if (typeof GM_info !== 'undefined') {
+  // Back from api.venmo.com with the list: open the panel straight away.
+  if (SECTIONS.venmo.hasData() && SECTIONS.venmo.matches(new URL(location.href))) startCleanup('venmo');
   // Tampermonkey: a launcher button on any supported page. Facebook is a single-page app,
   // so the URL is re-checked every second rather than only on load.
   const btn = document.createElement('button');
