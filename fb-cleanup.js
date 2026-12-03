@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      3.8
+// @version      3.9
 // @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
 // @match        https://account.venmo.com/*
@@ -471,9 +471,10 @@ const SECTIONS = {
         || (/page you['’]re looking for isn['’]t available/i.test(document.body.innerText) && 'gone'), 10000);
       if (more === 'gone') return 'Venmo has no profile page for this account; unfriend it in the app';
       if (!more) return "Profile didn't load";
-      // Opened without a reload, the profile draws before Venmo knows you're friends, and ⋯ then has no
-      // Unfriend. Wait for the "Friends" label under Pay or Request, and retry the menu once.
-      if (!await ui.waitFor(venmoShowsFriends, 8000)) return 'Profile never showed "Friends" (not a friend any more?)';
+      // Opened without a reload, the profile draws before Venmo knows you're friends (it shows "Add friend"
+      // first), and ⋯ then has no Unfriend. Give it time to finish loading, then wait for the "Friends" label.
+      await ui.sleep(VENMO_PROFILE_WAIT);
+      if (!await ui.waitFor(venmoShowsFriends, 15000)) return 'Profile never showed "Friends" (not a friend any more?)';
       const unfriendItem = async () => {
         for (let attempt = 0; attempt < 2; attempt++) {
           await ui.sleep(attempt ? 2000 : 600);
@@ -504,6 +505,8 @@ const SECTIONS = {
 // your normal login. So the list is read there and carried back in the address after '#' (never sent to
 // Venmo's servers). window.name would be tidier, but Safari drops it on the way back.
 const VENMO_LIST = '#venmoCleanup:list:', VENMO_FETCH = '#venmoCleanup:fetch';
+// Pause after each profile appears so its friend info can load. Raise it if Venmo is slow for you.
+const VENMO_PROFILE_WAIT = 2500;
 function venmoFromHref(href) {
   const u = toUrl(href);
   const m = u && /(^|\.)venmo\.com$/.test(u.hostname) && u.pathname.match(/^\/u\/([^/?#]+)/);
