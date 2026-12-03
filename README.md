@@ -15,6 +15,7 @@ A userscript for reviewing Facebook friends, groups, pages and other activity on
 | Activity Log (any) | Activity Log, any category (posts, photos, tags, searches…) | Move to trash, else Remove tag / Unlike / Delete / Hide from profile |
 | Received requests | `facebook.com/friends/requests` | Delete (never Confirm) |
 | Sent requests | `facebook.com/friends/requests` → View sent requests | Cancel request |
+| Venmo friends | `account.venmo.com` (any page) | Unfriend |
 
 Switch sections from the panel's dropdown. "Open … page" takes you to the right page.
 
@@ -27,6 +28,15 @@ Facebook must be set to **English**, because the script finds buttons and menus 
 **Option B: Tampermonkey.** Create a new Tampermonkey script, paste `fb-cleanup.js` over the template and save. A "Clean up …" button appears bottom-right on supported pages.
 
 **Option C: Bookmarklet.** Run `node build-bookmarklet.js`, open `dist/bookmarklet.html` and drag the button to your bookmarks bar. Click it on any supported page. Rebuild and re-drag after changing `fb-cleanup.js`.
+
+## Venmo friends
+
+Venmo's website has no friends list, but it does have **⋯ → Unfriend** on each profile. "Load all friends" briefly goes to `api.venmo.com` to read your list (with your normal login), then comes back to venmo.com. Unfriending opens each profile you swiped left on and clicks ⋯ → Unfriend.
+
+- **Tampermonkey (recommended for Venmo):** click "Load all friends" and both hops happen on their own.
+- **Console:** paste the script on venmo.com and click "Load all friends". On the `api.venmo.com` page it lands on, paste it again. It loads your friends and returns to venmo.com, where you paste it a third time.
+
+Unfriended people are only re-checked the next time you load your list: anyone marked Done who still shows up goes back to Unfriend. Venmo's terms forbid automated use, and an account problem on Venmo is worse than a Facebook action block, so use the Careful speed.
 
 ## Usage
 
