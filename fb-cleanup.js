@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Cleanup (swipe to keep / remove)
 // @namespace    eric-silverman
-// @version      4.2
+// @version      4.3
 // @description  Review Facebook friends, groups, pages and more (and Venmo friends) one card at a time, then remove the ones you swiped left on.
 // @match        https://www.facebook.com/*
 // @match        https://account.venmo.com/*
@@ -815,6 +815,7 @@ function startCleanup(sectionId) {
     log(stream ? `Starting: ${verbLc} everything not marked Keep, loading more as it goes, at ${pace} speed.`
       : `Starting: ${left().length} to ${verbLc} at ${pace} speed.`);
     let index = scan(), ok = 0, fail = 0, sinceBatch = 0, failStreak = 0, missStreak = 0, idle = 0, seen = items.size;
+    let sameFail = 0, lastFail = null;
     const t0 = Date.now();
     for (let i = 0; !state.stop; i++) {
       const queue = left();
@@ -843,10 +844,18 @@ function startCleanup(sectionId) {
       let res;
       try { res = hit ? await A.remove(hit, ui) : 'not found on the page'; } catch (err) { res = 'error: ' + err.message; }
       if (res === true || res?.did) {
-        setDecision(f.key, 'done'); ok++; sinceBatch++; failStreak = 0; missStreak = 0;
+        setDecision(f.key, 'done'); ok++; sinceBatch++; failStreak = 0; missStreak = 0; sameFail = 0;
         log(`✓ ${f.name}${res.did ? ` (${res.did})` : ''}`);
       } else {
         setDecision(f.key, 'failed'); fail++; log(`✗ ${f.name}: ${res}`);
+        // The same error over and over usually means the site is throttling you (Venmo then shows every
+        // profile as "isn't available"), so stop rather than burn through the list. Applies even with
+        // "Continue on failures" ticked.
+        sameFail = res === lastFail ? sameFail + 1 : 1; lastFail = res;
+        if (sameFail >= 5) {
+          log(`⚠️ Same error 5 times in a row, so the site is probably limiting you. Stopped. Wait a while (an hour or more), then mark the Failed ones ${VERB} again and rerun at a slower speed.`);
+          break;
+        }
         // Some entries just have nothing removable, so allow more of those in a row
         // before deciding the page layout has changed.
         if (!state.keepGoing && (res === NO_OPTION ? ++missStreak >= CFG.maxFailStreak * 3 : ++failStreak >= CFG.maxFailStreak)) {
